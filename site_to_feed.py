@@ -51,6 +51,7 @@ CHALLENGE_MARKERS = (
 IMAGE_TYPES = {"image/jpeg": "image/jpeg", "image/jpg": "image/jpeg", "image/png": "image/png"}
 JPEG_START = b"\xff\xd8\xff"
 PNG_START = b"\x89PNG\r\n\x1a\n"
+MAX_ARTICLE_PAGES = 15  # article pages one run may open to look for a picture (fallback only)
 
 
 class SiteToFeedError(Exception):
@@ -270,6 +271,11 @@ class Fetcher:
 
     def allowed_by_robots(self, url):
         return self._robots_for(url).can_fetch(USER_AGENT_NAME, url)
+
+    def article_allowed(self, url):
+        """True when robots.txt allows this exact article address for our user agent. No request is made."""
+        robots = self._robots_for(url)
+        return not robots.unreadable and robots.can_fetch(USER_AGENT_NAME, url)
 
     def fetch_page(self, url):
         """Return (body bytes, Content-Type header text) for the page."""
@@ -524,6 +530,69 @@ def attach_images(items, fetcher, rules, page_url):
     return notes
 
 
+def preview_image_candidates(body, content_type, article_url):
+    """Picture addresses from an article page's standard preview tags: og:image first, then twitter:image.
+    Only the first of each is used. Relative addresses are read against the article page's own address."""
+    text = decode_page(body, content_type) if isinstance(body, bytes) else body
+    soup = BeautifulSoup(text, "html.parser")
+    og, twitter = [], []
+    for meta in soup.find_all("meta"):
+        keys = {(meta.get(attr) or "").strip().lower() for attr in ("property", "name")}
+        content = (meta.get("content") or "").strip()
+        if not content or content.lower().startswith("data:"):
+            continue
+        if "og:image" in keys:
+            og.append(content)
+        elif "twitter:image" in keys:
+            twitter.append(content)
+    return [urllib.parse.urljoin(article_url, raw) for raw in og[:1] + twitter[:1]]
+
+
+def attach_article_images(items, fetcher, rules, page_url, page_limit=MAX_ARTICLE_PAGES):
+    """Fallback for new items with no usable picture from the list page: open the item's own article page
+    and take its preview picture. Same site only; robots.txt is obeyed for the exact address; one fetch per
+    article; at most page_limit article pages per run. A refusal, a block or a challenge leaves the item
+    without a picture, and a block stops the fallback for the rest of the run."""
+    notes = []
+    page_host = host_of(page_url)
+    allowed_hosts = {page_host} | set(rules.image_hosts)
+    opened = 0
+    for item in items:
+        if item.image_url:
+            continue
+        title = item.title[:60]
+        if host_of(item.link) != page_host:
+            continue  # articles on other sites are never opened
+        if not fetcher.article_allowed(item.link):
+            continue  # robots.txt does not allow this address: not requested, no picture
+        if opened >= page_limit:
+            notes.append(f"The picture check stopped after {page_limit} article pages in this run.")
+            break
+        opened += 1
+        try:
+            body, content_type = fetcher.fetch_page(item.link)
+        except BlockedError:
+            notes.append(f"{title}: the site blocked or challenged the article page, so the picture check stopped for this run.")
+            break
+        except SiteToFeedError:
+            continue  # refused, too large, or failed: the item simply has no picture
+        blocked = False
+        for url in preview_image_candidates(body, content_type, item.link):
+            try:
+                item.image_type, item.image_length = fetcher.fetch_image(url, allowed_hosts)
+                item.image_url = url
+                break
+            except SkipImage as exc:
+                notes.append(f"{title}: {exc}")
+            except BlockedError:
+                blocked = True
+                break
+        if blocked:
+            notes.append(f"{title}: the site blocked an image, so the picture check stopped for this run.")
+            break
+    return notes
+
+
 def _sub(parent, tag, text, **attrs):
     element = ET.SubElement(parent, tag, attrs)
     element.text = text
@@ -573,6 +642,7 @@ def run(rules, fetcher, now=None, history=None):
     known = {old.guid or old.link for old in history}
     new_items = [item for item in items if (item.guid or item.link) not in known]
     notes += attach_images(new_items, fetcher, rules, rules.page_url)
+    notes += attach_article_images(new_items, fetcher, rules, rules.page_url)
     feed_items = (new_items + history)[:rules.keep_items]
     return feed_items, notes, build_feed(rules, feed_items, now)
 

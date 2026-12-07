@@ -82,3 +82,7 @@ sandbox does not have.
 Run the tool from a machine with a direct internet connection (for example the member's computer) on
 2 to 3 public sites whose terms allow it, starting with a news box, and bring back the rules files and
 first 10 items. Decision needed from the member: where real trials should run, and which sites are OK.
+
+## Picture fallback for article pages (added after the COMSS feed)
+
+When a new item has no usable picture on the list page, the tool opens that item's own article page, only if robots.txt allows that exact address for the tool's user agent and only on the same site. It takes the `og:image` tag first, then `twitter:image`, read against the article address, and the picture must pass the usual image checks. The fallback makes one fetch per article, keeps the usual delay between requests, and opens at most 15 article pages per run. A refusal, block, challenge, 403/429 or missing picture leaves the item text only, and a block stops the fallback for the rest of the run. Offline tests cover the fallback, the robots refusal, non-image and oversize pictures, the text-only item, the page cap and the delay. No real article page has been read yet: the live check happens in the scheduled workflow.

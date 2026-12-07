@@ -147,6 +147,8 @@ page stay in the file. New items go to the top. Duplicate GUIDs are removed, the
 `keep_items` entries (default 500), and only new items have their thumbnails checked. If the old
 feed file cannot be read, the run stops and the file is not replaced.
 
+Picture fallback: when an item has no usable picture on the list page, the tool opens that item's own article page (same site only, and only if robots.txt allows that exact address) and takes the picture from its `og:image` tag, or else its `twitter:image` tag. The picture must pass the same checks as any other (same site or listed host, JPEG or PNG, size cap). One fetch per article, the same delay between requests, and at most 15 article pages per run. A refused, blocked or challenged article page, a 403 or 429, or no usable picture leaves the item text only; a block stops the fallback for the rest of that run. Nothing is retried, and no proxy, cookie or other way around a block is used.
+
 Automation: `.github/workflows/daily-feed.yml` runs every 2 hours and on demand. It runs the tests,
 builds `docs/comss-club.xml` and commits it to `main` only if the content changed. GitHub Pages
 serves `docs/` from `main`.
