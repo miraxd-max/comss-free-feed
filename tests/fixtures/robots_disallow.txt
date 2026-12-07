@@ -1,0 +1,5 @@
+User-agent: *
+Disallow: /offers
+
+User-agent: SiteToFeed
+Disallow: /offers

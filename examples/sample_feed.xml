@@ -1,0 +1,36 @@
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:media="http://search.yahoo.com/mrss/" version="2.0">
+  <channel>
+    <title>Shop weekly offers</title>
+    <link>https://shop.example.com/offers</link>
+    <description>Offers from the shop front page</description>
+    <lastBuildDate>Mon, 07 Dec 2026 12:00:00 +0000</lastBuildDate>
+    <item>
+      <title>Electric kettle 1.7 L</title>
+      <link>https://shop.example.com/offers/kettle-2000</link>
+      <description>Stainless steel, 2 year warranty. Was 45, now 29.</description>
+      <pubDate>Tue, 01 Dec 2026 09:00:00 +0000</pubDate>
+      <guid isPermaLink="true">https://shop.example.com/offers/kettle-2000</guid>
+      <enclosure url="https://shop.example.com/img/kettle.jpg" length="2246" type="image/jpeg" />
+      <media:content url="https://shop.example.com/img/kettle.jpg" type="image/jpeg" medium="image" />
+    </item>
+    <item>
+      <title>Desk lamp with USB port</title>
+      <link>https://shop.example.com/offers/desk-lamp</link>
+      <description>LED, three brightness levels.</description>
+      <pubDate>Thu, 03 Dec 2026 12:30:00 +0000</pubDate>
+      <guid isPermaLink="true">https://shop.example.com/offers/desk-lamp</guid>
+      <enclosure url="https://shop.example.com/img/lamp.png" length="412" type="image/png" />
+      <media:content url="https://shop.example.com/img/lamp.png" type="image/png" medium="image" />
+    </item>
+    <item>
+      <title>Backpack 25 L</title>
+      <link>https://shop.example.com/offers/backpack-pro</link>
+      <description>Water resistant, laptop sleeve.</description>
+      <pubDate>Sat, 05 Dec 2026 08:15:00 +0000</pubDate>
+      <guid isPermaLink="true">https://shop.example.com/offers/backpack-pro</guid>
+      <enclosure url="https://shop.example.com/img/backpack.jpg" length="2202" type="image/jpeg" />
+      <media:content url="https://shop.example.com/img/backpack.jpg" type="image/jpeg" medium="image" />
+    </item>
+  </channel>
+</rss>

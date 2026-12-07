@@ -1,0 +1,16 @@
+{
+  "page_url": "https://shop.example.com/offers",
+  "contact": "you@example.com",
+  "feed_title": "Shop weekly offers",
+  "feed_description": "Offers from the shop front page",
+  "item_selector": "li.offer",
+  "title_selector": "h2 a",
+  "link_selector": "h2 a",
+  "date_selector": "time",
+  "date_attr": "datetime",
+  "description_selector": "p.summary",
+  "image_selector": "img",
+  "image_attr": "src",
+  "max_items": 30,
+  "min_delay_seconds": 2
+}
