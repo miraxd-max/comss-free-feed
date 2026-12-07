@@ -73,13 +73,14 @@ A refusal or a stop is printed as one plain sentence, and nothing is written.
 | --- | --- | --- |
 | `page_url` | yes | The public page that lists the items (http or https). |
 | `contact` | yes | Email or project link, sent in the User-Agent. Must not be a placeholder. |
+| `container_selector` | no | CSS selector for one box on the page, for example a news box. It must match exactly one element; the item selector then looks only inside that box. Without it, the whole page is searched. |
 | `item_selector` | yes | CSS selector for one item (the container). |
 | `title_selector` | yes | Element inside the item whose text is the title. |
 | `link_selector` | yes | Link inside the item (an `<a href>`, or an element that contains one). |
 | `feed_title`, `feed_description` | no | Feed title and description. |
 | `date_selector`, `date_attr` | no | Element with the date. Read from `date_attr` if set, else its text. Without a date, the run time is used. |
 | `description_selector` | no | Element with a short text. Falls back to the title. Cut to 1000 characters. |
-| `image_selector`, `image_attr` | no | Image element. Reads `image_attr` (default `src`), then `data-src`. |
+| `image_selector`, `image_attr` | no | Image element. Reads `image_attr` (default `src`), then `data-src`, `data-srcset` and `srcset` (first address of each). A `data:` placeholder is skipped, so the real address of a lazy-loaded image is used. |
 | `image_hosts` | no | Extra hosts allowed for images, for example a known CDN. |
 | `max_items` | no | Default 30, max 200. |
 | `min_delay_seconds` | no | Default 2, never below 1. |
@@ -97,7 +98,10 @@ starts a local server on 127.0.0.1 to check that cookies are never stored or sen
 python3 -m unittest discover -s tests -v
 ```
 
-They cover: a good page, a page with a missing image, relative links and a `<base>` tag, robots.txt
+They cover: a good page, a page with a missing image, relative links and a `<base>` tag, a news box
+on a front page (only the box's items, refusal when the box selector matches zero or several boxes),
+lazy-loaded images (`data-src`, `data-srcset`, `srcset`, placeholder-only items), GIF and WebP images
+(refused), robots.txt that cannot be read (refused, with a message that says so), robots.txt
 disallowing the path (refused), a 403, a 429, a challenge page (stopped), a page and an image over
 the size cap, unsafe or off-site image addresses, image redirects, image bytes that do not match
 their type, the delay between requests, the placeholder contact, and the output (parsed back as XML,

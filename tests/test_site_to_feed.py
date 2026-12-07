@@ -375,5 +375,111 @@ class OutputValidityTests(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
+class BoxSelectionTests(unittest.TestCase):
+    def box_rules(self, **overrides):
+        values = dict(page_url=PAGE_URL, container_selector="section#latest-news",
+                      item_selector="article.item", title_selector="a", link_selector="a",
+                      date_selector="time", date_attr="datetime", description_selector="",
+                      image_selector="")
+        values.update(overrides)
+        return make_rules(**values)
+
+    def test_only_the_chosen_box_is_read(self):
+        items, _ = s2f.parse_items(read_fixture("front_page_box.html"), self.box_rules(), PAGE_URL, NOW)
+        self.assertEqual([item.title for item in items], [
+            "Library opens late during exams",
+            "New lab building wins design prize",
+            "Winter graduation dates announced",
+        ])
+        self.assertEqual(items[0].link, f"{SHOP}/news/library-opens-late")
+
+    def test_without_a_box_every_matching_item_is_read(self):
+        rules = self.box_rules(container_selector="")
+        items, _ = s2f.parse_items(read_fixture("front_page_box.html"), rules, PAGE_URL, NOW)
+        self.assertEqual(len(items), 5)
+
+    def test_box_selector_matching_two_boxes_is_refused(self):
+        rules = self.box_rules(container_selector="section.news-box")
+        with self.assertRaises(s2f.SiteToFeedError) as ctx:
+            s2f.parse_items(read_fixture("front_page_box.html"), rules, PAGE_URL, NOW)
+        self.assertIn("matched 2 boxes", str(ctx.exception))
+
+    def test_box_selector_matching_nothing_is_refused(self):
+        rules = self.box_rules(container_selector="section#missing")
+        with self.assertRaises(s2f.SiteToFeedError) as ctx:
+            s2f.parse_items(read_fixture("front_page_box.html"), rules, PAGE_URL, NOW)
+        self.assertIn("matched 0 boxes", str(ctx.exception))
+
+    def test_box_run_writes_only_the_box_items(self):
+        fetcher, _ = make_fetcher(standard_routes(read_fixture("front_page_box.html")))
+        items, _, data = s2f.run(self.box_rules(), fetcher, now=NOW)
+        self.assertEqual(len(items), 3)
+        self.assertEqual(len(ET.fromstring(data).findall("./channel/item")), 3)
+
+    def test_bad_container_selector_is_reported(self):
+        with self.assertRaises(s2f.SiteToFeedError) as ctx:
+            make_rules(container_selector="section#[[")
+        self.assertIn("container_selector", str(ctx.exception))
+
+
+class LazyImageTests(unittest.TestCase):
+    def lazy_rules(self):
+        return make_rules(item_selector="li.offer", title_selector="h2 a", link_selector="h2 a",
+                          date_selector="time", date_attr="datetime", description_selector="",
+                          image_selector="img", image_attr="src")
+
+    def test_data_src_is_used_when_src_is_a_placeholder(self):
+        items, _ = s2f.parse_items(read_fixture("lazy_images_page.html"), self.lazy_rules(), PAGE_URL, NOW)
+        self.assertEqual(items[0].image_url, f"{SHOP}/img/kettle.jpg")
+
+    def test_data_srcset_first_address_is_used(self):
+        items, _ = s2f.parse_items(read_fixture("lazy_images_page.html"), self.lazy_rules(), PAGE_URL, NOW)
+        self.assertEqual(items[1].image_url, f"{SHOP}/img/lamp.png")
+
+    def test_srcset_first_address_is_used(self):
+        items, _ = s2f.parse_items(read_fixture("lazy_images_page.html"), self.lazy_rules(), PAGE_URL, NOW)
+        self.assertEqual(items[2].image_url, f"{SHOP}/img/backpack.jpg")
+
+    def test_placeholder_only_gives_no_image_and_the_item_stays(self):
+        items, _ = s2f.parse_items(read_fixture("lazy_images_page.html"), self.lazy_rules(), PAGE_URL, NOW)
+        self.assertEqual(len(items), 4)
+        self.assertEqual(items[3].image_url, "")
+
+    def test_lazy_images_are_downloaded_and_checked(self):
+        fetcher, _ = make_fetcher(standard_routes(read_fixture("lazy_images_page.html")))
+        items, notes, data = s2f.run(self.lazy_rules(), fetcher, now=NOW)
+        self.assertEqual(items[0].image_type, "image/jpeg")
+        self.assertEqual(items[1].image_type, "image/png")
+        self.assertEqual(items[2].image_type, "image/jpeg")
+        self.assertEqual(notes, [])
+
+
+class ImageTypeTests(unittest.TestCase):
+    def test_gif_and_webp_are_refused_and_the_item_stays(self):
+        cases = ((b"GIF89a-not-kept", "image/gif"), (b"RIFF0000WEBPVP8 ", "image/webp"))
+        for body, ctype in cases:
+            routes = standard_routes()
+            routes[f"{SHOP}/img/kettle.jpg"] = FakeResponse(200, body, {"Content-Type": ctype},
+                                                            f"{SHOP}/img/kettle.jpg")
+            fetcher, _ = make_fetcher(routes)
+            items, notes, _ = s2f.run(make_rules(), fetcher, now=NOW)
+            self.assertEqual(len(items), 3, ctype)
+            self.assertEqual(items[0].image_url, "", ctype)
+
+
+class RobotsReadFailureTests(unittest.TestCase):
+    def test_unreachable_robots_file_is_not_reported_as_a_robots_rule(self):
+        def unreachable(url):
+            raise s2f.requests.ConnectionError("no route to host")
+
+        routes = standard_routes()
+        routes[f"{SHOP}/robots.txt"] = unreachable
+        fetcher, session = make_fetcher(routes)
+        with self.assertRaises(s2f.RobotsRefused) as ctx:
+            s2f.run(make_rules(), fetcher, now=NOW)
+        self.assertIn("Could not read the robots.txt", str(ctx.exception))
+        self.assertNotIn(PAGE_URL, session.requested)
+
+
 if __name__ == "__main__":
     unittest.main()

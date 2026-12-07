@@ -82,6 +82,7 @@ class Rules:
     item_selector: str
     title_selector: str
     link_selector: str
+    container_selector: str = ""
     feed_title: str = ""
     feed_description: str = ""
     date_selector: str = ""
@@ -141,8 +142,8 @@ def load_rules(path):
     if scheme not in ("http", "https"):
         raise SiteToFeedError("The page address must start with http:// or https://")
     check_contact(rules.contact)
-    for name in ("item_selector", "title_selector", "link_selector", "date_selector",
-                 "description_selector", "image_selector"):
+    for name in ("container_selector", "item_selector", "title_selector", "link_selector",
+                 "date_selector", "description_selector", "image_selector"):
         selector = getattr(rules, name)
         if selector:
             try:
@@ -238,13 +239,12 @@ class Fetcher:
 
     def _load_robots(self, robots_url):
         parser = urllib.robotparser.RobotFileParser(robots_url)
+        parser.unreadable = False
         try:
             status, _, body, _ = self._get(robots_url, ROBOTS_LIMIT)
-        except TooLarge:
+        except RequestFailed:  # includes too large: the rules cannot be read, so read nothing
             parser.disallow_all = True
-            return parser
-        except RequestFailed:
-            parser.disallow_all = True  # cannot read the rules, so read nothing
+            parser.unreadable = True
             return parser
         if 200 <= status < 300:
             parser.parse(body.decode("utf-8", "replace").splitlines())
@@ -252,13 +252,19 @@ class Fetcher:
             parser.allow_all = True  # no robots.txt means no rules
         else:
             parser.disallow_all = True
+            parser.unreadable = True
         return parser
 
     def allowed_by_robots(self, url):
         return self._robots_for(url).can_fetch(USER_AGENT_NAME, url)
 
     def fetch_page(self, url):
-        if not self.allowed_by_robots(url):
+        robots = self._robots_for(url)
+        if robots.unreadable:
+            raise RobotsRefused(
+                f"Could not read the robots.txt of {host_of(url)}, so nothing was read from that page."
+            )
+        if not robots.can_fetch(USER_AGENT_NAME, url):
             raise RobotsRefused(
                 f"Refused: the site's robots.txt does not allow reading {urllib.parse.urlsplit(url).path or '/'}. "
                 "Nothing was read from that page."
@@ -333,6 +339,24 @@ def _href(element, base):
     return urllib.parse.urljoin(base, anchor["href"].strip())
 
 
+def _first_srcset_url(value):
+    """The first address in a srcset value: "a.jpg 320w, b.jpg 640w" gives "a.jpg"."""
+    parts = (value or "").split(",")[0].split()
+    return parts[0] if parts else ""
+
+
+def _image_address(element, attr):
+    """The image address of an <img>: the plain attribute first, then the lazy-load ones.
+    A data: placeholder (common on lazy-loaded images) is skipped, so the real address is used."""
+    candidates = (element.get(attr), element.get("data-src"),
+                  _first_srcset_url(element.get("data-srcset")), _first_srcset_url(element.get("srcset")))
+    for raw in candidates:
+        raw = (raw or "").strip()
+        if raw and not raw.lower().startswith("data:"):
+            return raw
+    return ""
+
+
 def _parse_date(text):
     text = (text or "").strip()
     if not text:
@@ -357,8 +381,18 @@ def parse_items(page_bytes, rules, page_url, now):
     if base_tag:
         base = urllib.parse.urljoin(page_url, base_tag["href"])
 
+    scope = soup
+    if rules.container_selector:
+        boxes = soup.select(rules.container_selector)
+        if len(boxes) != 1:
+            raise SiteToFeedError(
+                f"The box selector matched {len(boxes)} boxes on the page, but it must match exactly one. "
+                "Make the container selector more exact."
+            )
+        scope = boxes[0]
+
     items, notes = [], []
-    for block in soup.select(rules.item_selector):
+    for block in scope.select(rules.item_selector):
         if len(items) >= rules.max_items:
             break
         title = _text(block.select_one(rules.title_selector))
@@ -382,9 +416,9 @@ def parse_items(page_bytes, rules, page_url, now):
         if rules.image_selector:
             image_el = block.select_one(rules.image_selector)
             if image_el is not None:
-                raw = image_el.get(rules.image_attr) or image_el.get("data-src") or ""
-                if raw.strip():
-                    image_url = urllib.parse.urljoin(base, raw.strip())
+                raw = _image_address(image_el, rules.image_attr)
+                if raw:
+                    image_url = urllib.parse.urljoin(base, raw)
 
         items.append(Item(title=title, link=link, description=description,
                           pub_date=pub_date, image_url=image_url))
