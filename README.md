@@ -120,6 +120,56 @@ The image addresses in it are sample addresses on `shop.example.com`, which does
 images will not load. The file shows the structure. It parses with the feed parser the RSS Telegram
 bot uses (checked with feedparser, no errors).
 
+## COMSS free-offer feed (stage 1, local only)
+
+Rules: `rules/comss-club.json`. Page: `https://www.comss.ru/list.php?c=club`. The first item is the
+current free offer; the list is newest first and has 15 items.
+
+What was checked before building:
+
+- robots.txt (`tests/fixtures/comss_robots.txt`, saved from `https://www.comss.ru/robots.txt`). The
+  group that applies to `SiteToFeed` is `User-agent: *`. The page `list.php?c=club` is allowed, and
+  so is the offer page `page.php?id=...`. The `/cgi-bin/` path is disallowed, and the tool does not
+  request it.
+- Thumbnails are on `cdn.comss.ru`. Its robots.txt (`tests/fixtures/comss_cdn_robots.txt`) allows
+  `/` for the `*` group.
+- Charset: the page is windows-1251 (declared in the HTTP header and in the page's meta tag). The
+  tool decodes with the header charset first, then the meta charset, then UTF-8. The saved page
+  decodes with no broken letters, and the first title is read in Russian.
+- Saved page: `tests/fixtures/comss_list_club_cp1251.html` (16 entries; the rules keep the first 15).
+
+Item rules: the item selector skips the outer box that wraps the whole list (an earlier version
+duplicated the first item because of it). The link id (`id=NNNN`) becomes the GUID as `comss-NNNN`,
+so the same offer keeps the same GUID from run to run.
+
+History: the run reads the existing feed file (`--history`). Entries that are no longer on the
+page stay in the file. New items go to the top. Duplicate GUIDs are removed, the file keeps at most
+`keep_items` entries (default 500), and only new items have their thumbnails checked. If the old
+feed file cannot be read, the run stops and the file is not replaced.
+
+Automation: `.github/workflows/daily-feed.yml` runs every 2 hours and on demand. It runs the tests,
+builds `docs/comss-club.xml` and commits it to `main` only if the content changed. GitHub Pages
+serves `docs/` from `main`.
+
+Setup still to do (not done yet, needs the owner's yes):
+
+1. Create a public repository named `comss-free-feed` under `miraxd-max`.
+2. Push this project folder to its `main` branch.
+3. Settings, Pages: source "Deploy from a branch", branch `main`, folder `/docs`.
+4. Settings, Actions, General, Workflow permissions: "Read and write permissions" (the workflow
+   commits the feed).
+5. Actions, "Daily COMSS free-offer feed", Run workflow, once, to create the first feed file.
+6. Feed address: `https://miraxd-max.github.io/comss-free-feed/comss-club.xml`
+
+Known gaps:
+
+- The robots.txt reader used here (Python's standard `urllib.robotparser`) does not understand the
+  `*` and `$` wildcards in paths. The two addresses checked above contain no wildcard, so the
+  result for them is not affected. Any new path added to the rules needs its own check.
+- The site uses a bot check (Qrator). It has not been tested from GitHub's servers yet. If it
+  refuses the run there, the workflow fails, the old feed stays, and nothing is bypassed.
+- The offer's image is read from the page; the feed stores its address only.
+
 ## Limits (please read)
 
 - Some sites forbid automated reading in their terms of use, even when robots.txt allows it. Check

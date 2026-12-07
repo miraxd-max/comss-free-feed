@@ -1,0 +1,49 @@
+name: Daily COMSS free-offer feed
+
+on:
+  schedule:
+    - cron: "17 */2 * * *"   # every 2 hours, at minute 17 (UTC); GitHub may run a few minutes late
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: comss-feed
+  cancel-in-progress: false
+
+jobs:
+  build-feed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run the offline tests
+        run: python -m unittest discover -s tests
+
+      - name: Build the feed from the list page
+        # The previous feed is kept as history, so entries that leave the list stay in the file.
+        # If the site refuses or blocks the run, the step fails and the old feed is left unchanged.
+        run: python site_to_feed.py rules/comss-club.json --history docs/comss-club.xml -o docs/comss-club.xml
+
+      - name: Commit the feed only if it changed
+        run: |
+          git config user.name "miraxd-max"
+          git config user.email "365849524+miraxd-max@users.noreply.github.com"
+          git add docs/comss-club.xml
+          if git diff --cached --quiet; then
+            echo "Feed unchanged, nothing to commit."
+          else
+            git commit -m "Update COMSS free-offer feed"
+            git push origin HEAD:main
+          fi

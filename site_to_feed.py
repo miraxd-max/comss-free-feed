@@ -10,10 +10,12 @@ stops the run without retrying.
 """
 
 import argparse
+import codecs
 import datetime as dt
 import email.utils
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -96,6 +98,9 @@ class Rules:
     timeout_seconds: float = DEFAULT_TIMEOUT
     page_limit_bytes: int = DEFAULT_PAGE_LIMIT
     image_limit_bytes: int = DEFAULT_IMAGE_LIMIT
+    guid_regex: str = ""  # optional: one group taken from the item link, used as the stable id
+    guid_prefix: str = ""  # added in front of the group, for example "comss-"
+    keep_items: int = 500  # how many items the feed keeps, newest first (history included)
 
 
 @dataclass
@@ -107,6 +112,7 @@ class Item:
     image_url: str = ""
     image_type: str = ""
     image_length: int = 0
+    guid: str = ""  # stable id; the link when the rules give no guid pattern
 
 
 def check_contact(contact):
@@ -156,7 +162,14 @@ def load_rules(path):
     rules.page_limit_bytes = min(max(int(rules.page_limit_bytes), 1), MAX_LIMIT)
     rules.image_limit_bytes = min(max(int(rules.image_limit_bytes), 1), MAX_LIMIT)
     rules.max_items = min(max(int(rules.max_items), 1), 200)
+    rules.keep_items = min(max(int(rules.keep_items), 1), 5000)
     rules.image_hosts = [host.lower() for host in rules.image_hosts]
+    if rules.guid_regex:
+        try:
+            if re.compile(rules.guid_regex).groups < 1:
+                raise re.error("no group")
+        except re.error:
+            raise SiteToFeedError("The guid_regex in the rules file must have one group in brackets.") from None
     return rules
 
 
@@ -259,6 +272,7 @@ class Fetcher:
         return self._robots_for(url).can_fetch(USER_AGENT_NAME, url)
 
     def fetch_page(self, url):
+        """Return (body bytes, Content-Type header text) for the page."""
         robots = self._robots_for(url)
         if robots.unreadable:
             raise RobotsRefused(
@@ -270,7 +284,7 @@ class Fetcher:
                 "Nothing was read from that page."
             )
         host = host_of(url)
-        status, _, body, final_url = self._get(url, self.page_limit)
+        status, headers, body, final_url = self._get(url, self.page_limit)
         if status != 200:
             raise RequestFailed(f"The page answered with status {status}, so nothing was written.")
         if host_of(final_url) != host:
@@ -281,7 +295,7 @@ class Fetcher:
                 "The site showed a check page (a browser or robot challenge) instead of the content. "
                 "I stopped here. This tool does not get past such checks."
             )
-        return body
+        return body, headers.get("Content-Type", "")
 
     def fetch_image(self, url, allowed_hosts):
         """Return (content_type, length) for a small public JPEG or PNG. Raises SkipImage otherwise."""
@@ -373,9 +387,34 @@ def _parse_date(text):
     return parsed
 
 
-def parse_items(page_bytes, rules, page_url, now):
-    """Return (items, notes) from a saved page. Pure: no network."""
-    soup = BeautifulSoup(page_bytes, "html.parser")
+CHARSET_IN_HEADER = re.compile(r"charset\s*=\s*[\"']?\s*([A-Za-z0-9._:-]+)", re.IGNORECASE)
+CHARSET_IN_PAGE = re.compile(rb"charset\s*=\s*[\"']?\s*([A-Za-z0-9._:-]+)", re.IGNORECASE)
+
+
+def _known_codec(name):
+    try:
+        return codecs.lookup(name).name
+    except LookupError:
+        return ""
+
+
+def decode_page(body, content_type=""):
+    """Text of a page. The charset the server sends in its header wins; otherwise the page's own
+    charset tag is used; otherwise UTF-8. Undecodable bytes are replaced, never silently dropped."""
+    match = CHARSET_IN_HEADER.search(content_type or "")
+    if match and _known_codec(match.group(1)):
+        return body.decode(_known_codec(match.group(1)), "replace")
+    match = CHARSET_IN_PAGE.search(body[:4096])
+    if match and _known_codec(match.group(1).decode("ascii")):
+        return body.decode(_known_codec(match.group(1).decode("ascii")), "replace")
+    return body.decode("utf-8", "replace")
+
+
+def parse_items(page, rules, page_url, now, content_type=""):
+    """Return (items, notes) from a saved page. Pure: no network. `page` is the bytes or text of the page."""
+    if isinstance(page, bytes):
+        page = decode_page(page, content_type)
+    soup = BeautifulSoup(page, "html.parser")
     base = page_url
     base_tag = soup.find("base", href=True)
     if base_tag:
@@ -400,6 +439,13 @@ def parse_items(page_bytes, rules, page_url, now):
         if not title or not link:
             notes.append("One item had no title or no link, so I left it out.")
             continue
+        guid = link
+        if rules.guid_regex:
+            found = re.search(rules.guid_regex, link)
+            if not found:
+                notes.append("One item had no id in its link, so I left it out.")
+                continue
+            guid = rules.guid_prefix + found.group(1)
         description = _text(block.select_one(rules.description_selector)) if rules.description_selector else ""
         description = description[:1000] or title
 
@@ -421,8 +467,46 @@ def parse_items(page_bytes, rules, page_url, now):
                     image_url = urllib.parse.urljoin(base, raw)
 
         items.append(Item(title=title, link=link, description=description,
-                          pub_date=pub_date, image_url=image_url))
+                          pub_date=pub_date, image_url=image_url, guid=guid))
     return items, notes
+
+
+def read_history(path):
+    """Items from a feed written earlier, in the feed's order (newest first). A missing file gives none.
+    A file that is not a readable RSS feed stops the run, so no history is ever lost by overwriting it."""
+    if not path or not os.path.exists(path):
+        return []
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        raise SiteToFeedError(
+            "The earlier feed file could not be read, so nothing was written and the old file is kept."
+        ) from None
+    if root.tag != "rss":
+        raise SiteToFeedError("The earlier file is not an RSS feed, so nothing was written.")
+
+    def text(element, tag):
+        child = element.find(tag)
+        return (child.text or "").strip() if child is not None else ""
+
+    items = []
+    for el in root.findall("./channel/item"):
+        guid, title, link = text(el, "guid"), text(el, "title"), text(el, "link")
+        if not (guid and title and link):
+            continue
+        pub_date = _parse_date(text(el, "pubDate")) or dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+        item = Item(title=title, link=link, description=text(el, "description"),
+                    pub_date=pub_date, guid=guid)
+        enclosure = el.find("enclosure")
+        if enclosure is not None and enclosure.get("url"):
+            item.image_url = enclosure.get("url", "")
+            item.image_type = enclosure.get("type", "")
+            try:
+                item.image_length = int(enclosure.get("length", "0") or 0)
+            except ValueError:
+                item.image_length = 0
+        items.append(item)
+    return items
 
 
 def attach_images(items, fetcher, rules, page_url):
@@ -461,7 +545,9 @@ def build_feed(rules, items, now):
         _sub(el, "link", item.link)
         _sub(el, "description", item.description)
         _sub(el, "pubDate", email.utils.format_datetime(item.pub_date.astimezone(dt.timezone.utc)))
-        _sub(el, "guid", item.link, isPermaLink="true")
+        guid = item.guid or item.link
+        is_url = guid.startswith(("http://", "https://"))
+        _sub(el, "guid", guid, isPermaLink="true" if is_url else "false")
         if item.image_url:
             ET.SubElement(el, "enclosure", url=item.image_url,
                           length=str(item.image_length), type=item.image_type)
@@ -471,17 +557,24 @@ def build_feed(rules, items, now):
     return ET.tostring(rss, encoding="utf-8", xml_declaration=True)
 
 
-def run(rules, fetcher, now=None):
-    """Fetch the page and its images. Returns (items, notes, feed_bytes)."""
+def run(rules, fetcher, now=None, history=None):
+    """Fetch the page and its images. Returns (feed_items, notes, feed_bytes).
+
+    With history (items from the feed written before), items already known by their guid are not
+    checked or sent again, items that left the page are kept, and new items go on top in page order."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    page_bytes = fetcher.fetch_page(rules.page_url)
-    items, notes = parse_items(page_bytes, rules, rules.page_url, now)
+    history = history or []
+    page_bytes, content_type = fetcher.fetch_page(rules.page_url)
+    items, notes = parse_items(page_bytes, rules, rules.page_url, now, content_type)
     if not items:
         raise SiteToFeedError(
             "No items were found on the page. Check the item selector in the rules file."
         )
-    notes += attach_images(items, fetcher, rules, rules.page_url)
-    return items, notes, build_feed(rules, items, now)
+    known = {old.guid or old.link for old in history}
+    new_items = [item for item in items if (item.guid or item.link) not in known]
+    notes += attach_images(new_items, fetcher, rules, rules.page_url)
+    feed_items = (new_items + history)[:rules.keep_items]
+    return feed_items, notes, build_feed(rules, feed_items, now)
 
 
 def write_atomic(path, data):
@@ -497,13 +590,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Turn a public page with a list of items into an RSS 2.0 feed.")
     parser.add_argument("rules", help="JSON rules file (see README.md)")
     parser.add_argument("-o", "--output", required=True, help="where to write the feed XML")
+    parser.add_argument("--history", default="",
+                        help="an earlier feed file; its items are kept in the new feed (may be the same path as -o)")
     args = parser.parse_args(argv)
     try:
         rules = load_rules(args.rules)
+        history = read_history(args.history)
         fetcher = Fetcher(rules.contact, timeout=rules.timeout_seconds,
                           min_delay=rules.min_delay_seconds, page_limit=rules.page_limit_bytes,
                           image_limit=rules.image_limit_bytes)
-        items, notes, data = run(rules, fetcher)
+        items, notes, data = run(rules, fetcher, history=history)
         write_atomic(args.output, data)
     except SiteToFeedError as exc:
         print(str(exc), file=sys.stderr)

@@ -1,0 +1,22 @@
+{
+  "page_url": "https://www.comss.ru/list.php?c=club",
+  "contact": "github.com/miraxd-max/comss-free-feed",
+  "feed_title": "COMSS free offers (newest first)",
+  "feed_description": "Free licences and offers listed on comss.ru. The first entry is today's free offer.",
+  "item_selector": "div.row:has(div.list_title):not(:has(div.row))",
+  "title_selector": "div.list_title a",
+  "link_selector": "div.list_title a",
+  "date_selector": "span.label-date",
+  "description_selector": "div.list_desc",
+  "image_selector": "img.img-icon",
+  "image_attr": "src",
+  "image_hosts": ["cdn.comss.ru"],
+  "guid_regex": "[?&]id=(\\d+)",
+  "guid_prefix": "comss-",
+  "keep_items": 500,
+  "max_items": 15,
+  "min_delay_seconds": 2,
+  "timeout_seconds": 20,
+  "page_limit_bytes": 2000000,
+  "image_limit_bytes": 3000000
+}
